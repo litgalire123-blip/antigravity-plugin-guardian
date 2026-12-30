@@ -40,8 +40,11 @@ let asarCache = { sig: '', result: null };
 
 function loadUserConfig() {
   const raw = readJson(CONFIG_FILE) || {};
+  const checkDrift = (raw.checkDrift === true || raw.checkDrift === false || raw.checkDrift === 'auto')
+    ? raw.checkDrift
+    : 'auto';
   return {
-    checkDrift: raw.checkDrift !== false,
+    checkDrift,
     discoverOthers: raw.discoverOthers !== false,
     watchNewPlugins: raw.watchNewPlugins !== false,
     ignorePlugins: Array.isArray(raw.ignorePlugins) ? raw.ignorePlugins.map(String) : [],
@@ -86,12 +89,29 @@ function acknowledgeNewPlugins(latestReport = null) {
   return updated;
 }
 
+function getNekoAsarCandidates(platform = process.platform, env = process.env, homeDir = HOME) {
+  if (platform === 'win32') {
+    const localApp = env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local');
+    return [
+      path.join(localApp, 'Programs', 'antigravity', 'resources', 'app.asar'),
+      path.join(localApp, 'Programs', 'Antigravity', 'resources', 'app.asar')
+    ];
+  }
+  if (platform === 'darwin') {
+    return [
+      '/Applications/Antigravity.app/Contents/Resources/app.asar',
+      path.join(homeDir, 'Applications', 'Antigravity.app', 'Contents', 'Resources', 'app.asar')
+    ];
+  }
+  return [
+    '/usr/share/antigravity/resources/app.asar',
+    '/opt/Antigravity/resources/app.asar',
+    '/opt/antigravity/resources/app.asar'
+  ];
+}
+
 function checkNekoAsar() {
-  const localApp = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
-  const asarPath = [
-    path.join(localApp, 'Programs', 'antigravity', 'resources', 'app.asar'),
-    path.join(localApp, 'Programs', 'Antigravity', 'resources', 'app.asar')
-  ].find((p) => fs.existsSync(p));
+  const asarPath = getNekoAsarCandidates().find((p) => fs.existsSync(p));
   if (!asarPath) return { ok: false, error: 'app.asar 未找到' };
   let st;
   try { st = fs.statSync(asarPath); } catch { return { ok: false, error: '无法读取 app.asar' }; }
@@ -168,8 +188,12 @@ async function runGuardianCheck(opts = {}) {
   const newDirSet = new Set(detectNewPluginDirs(KNOWN_PLUGINS_FILE, currentDirs));
 
   const nekoInstalled = !ignored.has('gemini-neko-cockpit') && isDirInstalled('gemini-neko-cockpit');
-  const prism = ignored.has('obsidian-prism') ? { installed: false, ok: true, issues: [], drift: [] } : checkObsidianPrism(appRunning, userCfg);
-  const cv = ignored.has('context-viewer') ? { installed: false, ok: true, issues: [], drift: [] } : checkContextViewer(appRunning, userCfg);
+  const prismInstalled = !ignored.has('obsidian-prism') && isDirInstalled('obsidian-prism');
+  const cvInstalled = !ignored.has('context-viewer') && isDirInstalled('context-viewer');
+  const driftOpts = { ...userCfg, coInstalled: { neko: nekoInstalled, prism: prismInstalled, cv: cvInstalled } };
+
+  const prism = ignored.has('obsidian-prism') ? { installed: false, ok: true, issues: [], drift: [] } : checkObsidianPrism(appRunning, driftOpts);
+  const cv = ignored.has('context-viewer') ? { installed: false, ok: true, issues: [], drift: [] } : checkContextViewer(appRunning, driftOpts);
   const tavern = ignored.has('tavern-in-agy') ? { installed: false, ok: true, issues: [], drift: [] } : checkTavernInAgy();
 
   let nekoVer = '0.0.0';
@@ -178,7 +202,7 @@ async function runGuardianCheck(opts = {}) {
   if (nekoInstalled) {
     nekoVer = readJson(path.join(NEKO_DIR, 'plugin.json'))?.version || '0.0.0';
     asar = checkNekoAsar();
-    nekoDrift = checkNekoDrift(userCfg);
+    nekoDrift = checkNekoDrift(driftOpts);
   }
 
   const deepIds = new Set(['context-viewer', 'obsidian-prism', 'gemini-neko-cockpit', 'tavern-in-agy', ...ignored]);
@@ -248,6 +272,8 @@ async function runGuardianCheck(opts = {}) {
 module.exports = {
   DATA_DIR,
   REPORT_FILE,
+  loadUserConfig,
+  getNekoAsarCandidates,
   runGuardianCheck,
   getPluginSnapshot,
   syncRemovedPluginDirs,

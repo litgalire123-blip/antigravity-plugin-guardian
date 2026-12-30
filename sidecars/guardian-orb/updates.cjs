@@ -29,7 +29,7 @@ function extractGithubRepo(repoField) {
 function fetchLatestTag(repo, timeoutMs = 4500) {
   return new Promise((resolve) => {
     const url = `https://api.github.com/repos/${repo}/releases/latest`;
-    const req = https.get(url, { headers: { 'User-Agent': 'AntigravityPluginGuardian/1.2' }, timeout: timeoutMs }, (resp) => {
+    const req = https.get(url, { headers: { 'User-Agent': 'AntigravityPluginGuardian/1.3' }, timeout: timeoutMs }, (resp) => {
       let body = '';
       resp.on('data', (c) => (body += c));
       resp.on('end', () => {

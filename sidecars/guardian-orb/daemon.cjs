@@ -61,12 +61,29 @@ function savePos(pos) {
   return clean;
 }
 
+function isSafeGithubUrl(rawUrl) {
+  const url = String(rawUrl || '').trim();
+  return /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(\/[^\s"'<>`$|;&]*)?$/.test(url);
+}
+
+function getOpenUrlCommand(url, platform = process.platform) {
+  if (platform === 'win32') {
+    return { cmd: 'cmd.exe', args: ['/c', 'start', '', url], options: { detached: true, stdio: 'ignore', windowsHide: true } };
+  }
+  if (platform === 'darwin') {
+    return { cmd: 'open', args: [url], options: { detached: true, stdio: 'ignore' } };
+  }
+  return { cmd: 'xdg-open', args: [url], options: { detached: true, stdio: 'ignore' } };
+}
+
 function openSafeGithubUrl(rawUrl) {
   const url = String(rawUrl || '').trim();
-  if (!/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(\/[^\s"'<>]*)?$/.test(url)) {
+  if (!isSafeGithubUrl(url)) {
     throw new Error('仅允许打开 GitHub 发布页链接');
   }
-  const child = spawn('cmd.exe', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true });
+  const spec = getOpenUrlCommand(url);
+  const child = spawn(spec.cmd, spec.args, spec.options);
+  child.on('error', () => {});
   child.unref();
 }
 
@@ -247,4 +264,8 @@ function main() {
   }, startupDelay);
 }
 
-main();
+if (require.main === module) {
+  main();
+}
+
+module.exports = { isSafeGithubUrl, getOpenUrlCommand, openSafeGithubUrl };

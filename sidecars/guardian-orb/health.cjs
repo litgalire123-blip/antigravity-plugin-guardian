@@ -6,7 +6,6 @@ const os = require('node:os');
 const { extractGithubRepo } = require('./updates.cjs');
 
 const HOME = os.homedir();
-const LOCAL_APP = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
 const PLUGINS_DIR = process.env.AG_GUARDIAN_PLUGINS_DIR || path.join(HOME, '.gemini', 'config', 'plugins');
 
 function readJson(fp) {
@@ -59,6 +58,27 @@ function saveKnownPluginDirs(knownFile, currentDirs) {
   return cur;
 }
 
+function getContextViewerLeaseCandidates(platform = process.platform, env = process.env, homeDir = os.homedir()) {
+  if (platform === 'win32') {
+    const localApp = env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local');
+    return [path.join(localApp, 'AntigravityContextMeter', '.sidecar-lease.json')];
+  }
+  if (platform === 'darwin') {
+    return [path.join(homeDir, 'Library', 'Application Support', 'AntigravityContextMeter', '.sidecar-lease.json')];
+  }
+  const dataHome = env.XDG_DATA_HOME || path.join(homeDir, '.local', 'share');
+  const cfgHome = env.XDG_CONFIG_HOME || path.join(homeDir, '.config');
+  return [
+    path.join(dataHome, 'AntigravityContextMeter', '.sidecar-lease.json'),
+    path.join(cfgHome, 'AntigravityContextMeter', '.sidecar-lease.json')
+  ];
+}
+
+function resolveDriftMode(checkDrift) {
+  if (checkDrift === true || checkDrift === false || checkDrift === 'auto') return checkDrift;
+  return 'auto';
+}
+
 function checkObsidianPrism(appRunning, opts = {}) {
   const dir = path.join(PLUGINS_DIR, 'obsidian-prism');
   if (!isDirInstalled('obsidian-prism')) {
@@ -72,11 +92,22 @@ function checkObsidianPrism(appRunning, opts = {}) {
   const drift = [];
   if (!manifest) issues.push('obsidian-prism 缺失 plugin.json');
   if (appRunning && !daemonAlive) issues.push('obsidian-prism 守护进程未运行');
-  if (opts.checkDrift !== false && cfg) {
-    if (cfg.telemetryModule !== 'off') drift.push(`obsidian-prism.telemetryModule=${cfg.telemetryModule}(期望 off)`);
-    if (cfg.mascot !== 'off') drift.push(`obsidian-prism.mascot=${cfg.mascot}(期望 off)`);
-    if (cfg.composerPrismRim !== false) drift.push('obsidian-prism.composerPrismRim 被重置为 true');
-    if (cfg.homeLayout !== 'off') drift.push(`obsidian-prism.homeLayout=${cfg.homeLayout}(期望 off)`);
+  const mode = resolveDriftMode(opts.checkDrift);
+  const co = opts.coInstalled || {};
+  if (mode !== false && cfg) {
+    const strict = mode === true;
+    if ((strict || co.cv) && cfg.telemetryModule !== 'off') {
+      drift.push(`obsidian-prism.telemetryModule=${cfg.telemetryModule}(期望 off)`);
+    }
+    if ((strict || co.neko) && cfg.mascot !== 'off') {
+      drift.push(`obsidian-prism.mascot=${cfg.mascot}(期望 off)`);
+    }
+    if (strict && cfg.composerPrismRim !== false) {
+      drift.push('obsidian-prism.composerPrismRim 被重置为 true');
+    }
+    if (strict && cfg.homeLayout !== 'off') {
+      drift.push(`obsidian-prism.homeLayout=${cfg.homeLayout}(期望 off)`);
+    }
   }
   return { installed: true, ok: issues.length === 0, version: manifest?.version || '0.0.0', daemonPid: pidInfo?.pid || null, daemonAlive, issues, drift };
 }
@@ -87,14 +118,20 @@ function checkContextViewer(appRunning, opts = {}) {
     return { installed: false, ok: true, version: '0.0.0', sidecarPid: null, sidecarAlive: false, issues: [], drift: [] };
   }
   const manifest = readJson(path.join(dir, 'plugin.json'));
-  const lease = readJson(path.join(LOCAL_APP, 'AntigravityContextMeter', '.sidecar-lease.json'));
+  const leaseCandidates = Array.isArray(opts.leaseCandidates) ? opts.leaseCandidates : getContextViewerLeaseCandidates();
+  let lease = null;
+  for (const fp of leaseCandidates) {
+    lease = readJson(fp);
+    if (lease) break;
+  }
   const plan = readJson(path.join(HOME, '.gemini', 'antigravity', 'custom_plan_v1.json'));
   const sidecarAlive = Boolean(lease && isPidAlive(lease.pid));
   const issues = [];
   const drift = [];
   if (!manifest) issues.push('context-viewer 缺失 plugin.json');
   if (appRunning && !sidecarAlive) issues.push('AGY-Context Sidecar 未运行');
-  if (opts.checkDrift !== false && plan && plan.uiPreferences) {
+  const mode = resolveDriftMode(opts.checkDrift);
+  if (mode === true && plan && plan.uiPreferences) {
     const ui = plan.uiPreferences;
     if (ui.autoQuotaRefreshEnabled !== true) drift.push('AGY-Context.autoQuotaRefreshEnabled 未开启');
     if (ui.perTurnQuotaStatsEnabled !== true) drift.push('AGY-Context.perTurnQuotaStatsEnabled 未开启');
@@ -103,14 +140,21 @@ function checkContextViewer(appRunning, opts = {}) {
 }
 
 function checkNekoDrift(opts = {}) {
-  if (!isDirInstalled('gemini-neko-cockpit') || opts.checkDrift === false) {
+  const mode = resolveDriftMode(opts.checkDrift);
+  if (!isDirInstalled('gemini-neko-cockpit') || mode === false) {
     return { ok: true, drift: [] };
   }
   const prefs = readJson(path.join(PLUGINS_DIR, 'gemini-neko-cockpit', 'hud_prefs.json'));
   const drift = [];
+  const co = opts.coInstalled || {};
   if (prefs) {
-    if (prefs.showStatsBar !== false) drift.push('猫猫头 showStatsBar 被重置为 true（底部会重复）');
-    if (prefs.enabled !== true) drift.push('猫猫头挂件 enabled 被关闭');
+    const strict = mode === true;
+    if ((strict || co.cv) && prefs.showStatsBar !== false) {
+      drift.push('猫猫头 showStatsBar 被重置为 true（底部会重复）');
+    }
+    if (strict && prefs.enabled !== true) {
+      drift.push('猫猫头挂件 enabled 被关闭');
+    }
   }
   return { ok: drift.length === 0, drift };
 }
@@ -152,6 +196,7 @@ module.exports = {
   listPluginDirNames,
   detectNewPluginDirs,
   saveKnownPluginDirs,
+  getContextViewerLeaseCandidates,
   checkObsidianPrism,
   checkContextViewer,
   checkNekoDrift,

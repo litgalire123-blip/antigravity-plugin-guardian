@@ -7,15 +7,34 @@ const http = require('node:http');
 const net = require('node:net');
 const crypto = require('node:crypto');
 
-function discoverActivePort() {
-  const envPort = parseInt(process.env.AG_CDP_PORT || '', 10);
+function getDevToolsPortCandidates(platform = process.platform, env = process.env, homeDir = os.homedir()) {
+  if (platform === 'win32') {
+    const appData = env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
+    return [path.join(appData, 'Antigravity', 'DevToolsActivePort')];
+  }
+  if (platform === 'darwin') {
+    return [path.join(homeDir, 'Library', 'Application Support', 'Antigravity', 'DevToolsActivePort')];
+  }
+  const list = [];
+  if (env.XDG_CONFIG_HOME) list.push(path.join(env.XDG_CONFIG_HOME, 'Antigravity', 'DevToolsActivePort'));
+  list.push(path.join(homeDir, '.config', 'Antigravity', 'DevToolsActivePort'));
+  return list;
+}
+
+function discoverActivePort(opts = {}) {
+  const env = opts.env || process.env;
+  const envPort = parseInt(env.AG_CDP_PORT || '', 10);
   if (Number.isInteger(envPort) && envPort > 0 && envPort <= 65535) return envPort;
-  const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
-  try {
-    const first = fs.readFileSync(path.join(appData, 'Antigravity', 'DevToolsActivePort'), 'utf8').split(/\r?\n/)[0].trim();
-    const port = parseInt(first, 10);
-    if (Number.isInteger(port) && port > 0 && port <= 65535) return port;
-  } catch {}
+  const candidates = Array.isArray(opts.candidates)
+    ? opts.candidates
+    : getDevToolsPortCandidates(opts.platform, env, opts.homeDir);
+  for (const fp of candidates) {
+    try {
+      const first = fs.readFileSync(fp, 'utf8').split(/\r?\n/)[0].trim();
+      const port = parseInt(first, 10);
+      if (Number.isInteger(port) && port > 0 && port <= 65535) return port;
+    } catch {}
+  }
   return null;
 }
 
@@ -189,4 +208,4 @@ function connectCdp(wsUrl, timeoutMs = 4000) {
   });
 }
 
-module.exports = { discoverActivePort, isEligibleTarget, listEligiblePages, connectCdp };
+module.exports = { getDevToolsPortCandidates, discoverActivePort, isEligibleTarget, listEligiblePages, encodeWsFrame, connectCdp };

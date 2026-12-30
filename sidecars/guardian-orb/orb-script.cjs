@@ -3,7 +3,7 @@
 const { ORB_CSS } = require('./orb-css.cjs');
 
 const BINDING_NAME = '__agGuardianOrbCall';
-const WIDGET_VERSION = '1.2.0';
+const WIDGET_VERSION = '1.3.0';
 
 function buildOrbInjectSource(initialState = {}) {
   const initJson = JSON.stringify({
