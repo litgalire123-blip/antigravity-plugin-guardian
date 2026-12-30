@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { discoverActivePort, listEligiblePages, connectCdp } = require('./cdp.cjs');
-const { DATA_DIR, REPORT_FILE, runGuardianCheck } = require('./checker.cjs');
+const { DATA_DIR, REPORT_FILE, runGuardianCheck, getPluginSnapshot, syncRemovedPluginDirs, acknowledgeNewPlugins } = require('./checker.cjs');
 const { BINDING_NAME, buildOrbInjectSource } = require('./orb-script.cjs');
 
 const PID_FILE = path.join(DATA_DIR, 'orb-daemon.pid');
@@ -108,6 +108,13 @@ async function handleBinding(client, rawPayload) {
     } else if (msg.action === 'savePos') {
       const pos = savePos(msg.pos);
       reply(true, { pos });
+    } else if (msg.action === 'ackNew') {
+      const updated = acknowledgeNewPlugins(latestReport);
+      if (updated) {
+        latestReport = updated;
+        broadcastReport(updated, false);
+      }
+      reply(true, { report: latestReport });
     } else if (msg.action === 'openUrl') {
       openSafeGithubUrl(msg.url);
       reply(true, { opened: true });
@@ -169,10 +176,57 @@ async function scanAndAttach() {
   }
 }
 
+let pluginWatcher = null;
+let watchDebounce = null;
+let watchedDirs = new Set();
+
+function startPluginWatcher() {
+  const snap = getPluginSnapshot();
+  watchedDirs = new Set(snap.dirs);
+  if (!snap.watchEnabled || !fs.existsSync(snap.pluginsDir)) return;
+  try {
+    // Non-recursive OS-level watcher: 0 idle CPU, ignores noisy log writes inside plugin subfolders
+    pluginWatcher = fs.watch(snap.pluginsDir, { recursive: false, persistent: false }, () => {
+      if (watchDebounce) clearTimeout(watchDebounce);
+      watchDebounce = setTimeout(async () => {
+        watchDebounce = null;
+        try {
+          const next = getPluginSnapshot();
+          const nextSet = new Set(next.dirs);
+          const added = next.dirs.filter((d) => !watchedDirs.has(d));
+          const removed = Array.from(watchedDirs).filter((d) => !nextSet.has(d));
+          if (added.length === 0 && removed.length === 0) return;
+          watchedDirs = nextSet;
+          if (removed.length > 0) syncRemovedPluginDirs(next.dirs);
+          if (added.length > 0) {
+            const report = await runCheckShared({ forceUpdates: false, source: 'new-plugin' });
+            broadcastReport(report, true);
+          } else {
+            const report = await runCheckShared({ forceUpdates: false, source: 'plugin-removed' });
+            broadcastReport(report, false);
+          }
+        } catch {}
+      }, 1800);
+    });
+    pluginWatcher.on('error', () => {
+      try { pluginWatcher.close(); } catch {}
+      pluginWatcher = null;
+    });
+  } catch {
+    pluginWatcher = null;
+  }
+}
+
+function stopPluginWatcher() {
+  if (watchDebounce) { clearTimeout(watchDebounce); watchDebounce = null; }
+  if (pluginWatcher) { try { pluginWatcher.close(); } catch {} pluginWatcher = null; }
+}
+
 function main() {
   const args = process.argv.slice(2);
   if (!acquireLock(args.includes('--replace'))) process.exit(0);
   const cleanup = () => {
+    stopPluginWatcher();
     for (const s of sessions.values()) s.client.close();
     sessions.clear();
     releaseLock();
@@ -180,9 +234,10 @@ function main() {
   };
   process.on('SIGINT', cleanup);
   process.on('SIGTERM', cleanup);
-  process.on('exit', releaseLock);
+  process.on('exit', () => { stopPluginWatcher(); releaseLock(); });
 
   scanAndAttach();
+  startPluginWatcher();
   const startupDelay = args.includes('--immediate') ? 1500 : 10000;
   setTimeout(async () => {
     try {

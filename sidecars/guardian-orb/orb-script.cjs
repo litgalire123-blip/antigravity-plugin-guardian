@@ -123,6 +123,7 @@ function buildOrbInjectSource(initialState = {}) {
   function getStateKind(rep) {
     if (!rep) return 'idle';
     if (!rep.healthy) return 'warn';
+    if (rep.hasNewPlugins || (rep.newPlugins && rep.newPlugins.length > 0)) return 'new';
     if (rep.hasUpdates || (rep.updates && rep.updates.length > 0)) return 'update';
     return 'ok';
   }
@@ -143,8 +144,10 @@ function buildOrbInjectSource(initialState = {}) {
     if (errMsg) { headText = '检测失败'; sumText = errMsg; }
     else if (rep) {
       const updN = (rep.updates || []).length;
+      const newN = (rep.newPlugins || []).length;
       const probN = (rep.issues || []).length + (rep.drifts || []).length;
       if (probN > 0) { headText = '检测到异常或漂移'; sumText = '共 ' + probN + ' 项需要关注，请查看下方详情。'; }
+      else if (newN > 0) { headText = '发现 ' + newN + ' 个新安装插件'; sumText = '已自动纳入守护与巡检' + (updN > 0 ? '，另有 ' + updN + ' 个插件有新版本。' : '，当前运行状态正常。'); }
       else if (updN > 0) { headText = '发现 ' + updN + ' 个插件新版本'; sumText = '全部插件运行正常，无冲突漂移；点击蓝色标签前往发布页。'; }
       else {
         const totalN = Array.isArray(rep.items) ? rep.items.length : 0;
@@ -154,10 +157,11 @@ function buildOrbInjectSource(initialState = {}) {
     }
     const rows = (rep && Array.isArray(rep.items) ? rep.items : []).map((it) => {
       const hasUpd = Boolean(it.update && it.update.hasUpdate);
+      const newTag = it.isNew ? '<span class="tag-new">NEW</span>' : '';
       const updBtn = hasUpd
         ? '<button class="upd" data-url="' + esc(it.update.url || '') + '">新 ' + esc(it.update.latestTag) + ' ↗</button>'
-        : '<span class="meta">' + (it.ok ? '最新' : '异常') + '</span>';
-      return '<div class="row"><div class="row-l"><span class="st ' + (it.ok ? 'ok' : 'err') + '"></span><span class="name">' + esc(it.label) + '</span></div><div class="meta"><span>v' + esc(it.version) + '</span>' + updBtn + '</div></div>';
+        : '<span class="meta">' + (it.ok ? '正常' : '异常') + '</span>';
+      return '<div class="row"><div class="row-l"><span class="st ' + (it.ok ? 'ok' : 'err') + '"></span><span class="name">' + esc(it.label) + '</span>' + newTag + '</div><div class="meta"><span>v' + esc(it.version) + '</span>' + updBtn + '</div></div>';
     }).join('');
     const probs = rep ? [...(rep.issues || []), ...(rep.drifts || [])] : [];
     const alertHtml = probs.length ? '<div class="alerts">' + probs.map((p) => '<div>• ' + esc(p) + '</div>').join('') + '</div>' : '';
@@ -177,8 +181,12 @@ function buildOrbInjectSource(initialState = {}) {
     const kind = getStateKind(rep);
     orb.dataset.state = kind;
     if (cardOpen) renderCard();
-    if (showBanner && (kind === 'warn' || kind === 'update')) {
-      pill.textContent = kind === 'warn' ? '插件检测到异常 · 点击查看' : '发现插件新版本 · 点击查看';
+    if (showBanner && (kind === 'warn' || kind === 'new' || kind === 'update')) {
+      if (kind === 'warn') pill.textContent = '插件检测到异常 · 点击查看';
+      else if (kind === 'new') {
+        const list = Array.isArray(rep.newPlugins) ? rep.newPlugins : [];
+        pill.textContent = list.length === 1 ? ('发现新插件 ' + list[0].label + ' · 点击查看') : ('发现 ' + list.length + ' 个新插件 · 点击查看');
+      } else pill.textContent = '发现插件新版本 · 点击查看';
       pill.classList.add('show');
       positionOverlays();
       clearTimeout(pillTimer);
@@ -217,12 +225,16 @@ function buildOrbInjectSource(initialState = {}) {
     }
   }
   function closeCard() {
+    const hadNew = Boolean(cardOpen && curReport && (curReport.hasNewPlugins || (curReport.newPlugins && curReport.newPlugins.length > 0)));
     cardOpen = false;
     card.classList.remove('open');
     if (docBound) {
       docBound = false;
       document.removeEventListener('pointerdown', onDocDown, true);
       document.removeEventListener('keydown', onKeyDown, true);
+    }
+    if (hadNew) {
+      callHost('ackNew').catch(() => {});
     }
   }
 

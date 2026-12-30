@@ -25,6 +25,7 @@ const ORB_CSS = `
   display: none; position: absolute; top: -1px; right: -1px; width: 8px; height: 8px; border-radius: 999px;
   border: 1.5px solid #ffffff;
 }
+.orb[data-state="new"] .dot { display: block; background: #10b981; box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.25); }
 .orb[data-state="update"] .dot { display: block; background: #3b82f6; box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25); }
 .orb[data-state="warn"] .dot { display: block; background: #ef4444; box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.25); }
 .pill {
@@ -44,7 +45,7 @@ const ORB_CSS = `
 .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .title { font-weight: 600; font-size: 12.5px; display: flex; align-items: center; gap: 6px; }
 .badge { width: 8px; height: 8px; border-radius: 999px; background: #94a3b8; flex: none; }
-.badge.ok { background: #22c55e; } .badge.update { background: #3b82f6; } .badge.warn { background: #ef4444; }
+.badge.ok { background: #22c55e; } .badge.new { background: #10b981; } .badge.update { background: #3b82f6; } .badge.warn { background: #ef4444; }
 .xbtn { border: none; background: transparent; color: #64748b; cursor: pointer; font-size: 15px; line-height: 1; padding: 2px 4px; border-radius: 6px; }
 .xbtn:hover { background: rgba(15, 23, 42, 0.06); color: #0f172a; }
 .summary { font-size: 11.5px; color: #475569; background: #f8fafc; border-radius: 8px; padding: 6px 8px; }
@@ -55,6 +56,7 @@ const ORB_CSS = `
 .st.ok { background: #22c55e; } .st.err { background: #ef4444; }
 .name { font-weight: 500; color: #1e293b; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .meta { color: #64748b; font-size: 11px; display: flex; align-items: center; gap: 5px; flex: none; }
+.tag-new { background: #ecfdf5; color: #059669; border: 1px solid rgba(16, 185, 129, 0.25); font-size: 9.5px; font-weight: 700; padding: 0 5px; border-radius: 999px; line-height: 1.5; flex: none; }
 .upd { border: none; background: #eff6ff; color: #2563eb; font-size: 10.5px; font-weight: 600; padding: 2px 6px; border-radius: 999px; cursor: pointer; }
 .upd:hover { background: #dbeafe; }
 .alerts { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 8px; background: #fef2f2; color: #b91c1c; font-size: 11px; max-height: 120px; overflow-y: auto; }

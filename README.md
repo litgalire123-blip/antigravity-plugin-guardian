@@ -15,7 +15,8 @@
 ## ✨ 功能亮点
 
 - **极简悬浮小球 UI**：采用 Shadow DOM 隔离注入，不干扰宿主样式；支持自由拖动、自动记忆位置、一键归位。
-- **启动自动静默巡检**：每次启动 Antigravity 自动后台检查，平时零打扰；仅在检测到异常或新版本时，小球亮起状态红/蓝点并弹出轻提示胶囊。
+- **零轮询新插件自动发现（极低功耗）**：使用操作系统内核级非递归 `fs.watch` 仅监听 `~/.gemini/config/plugins/` 顶层目录增删（子目录日志写入完全不唤醒），配合 1.8 秒事件防抖与增量更新缓存；新插件安装后自动纳入巡检，小球亮起翠绿提示点并在卡片中标注 `NEW`，查阅关闭后自动静默。
+- **启动自动静默巡检**：每次启动 Antigravity 自动后台检查，平时零打扰；仅在检测到异常（红点）、新插件（绿点）或新版本（蓝点）时亮起状态点并弹出轻提示胶囊。
 - **即点即查 & 一键直达更新**：点击小球随时展开状态卡片复检，发现新版本可直接点击蓝色版本徽章跳转 GitHub Release 页面。
 - **通用自适应 + 热门插件深度巡检**：
   - 自动扫描 `~/.gemini/config/plugins/` 下所有已安装插件，验证 `plugin.json` 完整性；若插件声明了 GitHub `repository`，自动检查新版本（带 6 小时本地缓存）。
@@ -63,6 +64,7 @@ git clone https://github.com/litgalire123-blip/antigravity-plugin-guardian.git ~
 {
   "checkDrift": true,
   "discoverOthers": true,
+  "watchNewPlugins": true,
   "ignorePlugins": [
     "some-plugin-to-ignore"
   ],
@@ -76,6 +78,7 @@ git clone https://github.com/litgalire123-blip/antigravity-plugin-guardian.git ~
 | --- | --- | --- | --- |
 | `checkDrift` | `boolean` | `true` | 是否开启热门插件的防冲突配置漂移检测 |
 | `discoverOthers` | `boolean` | `true` | 是否自动扫描其他已安装插件 |
+| `watchNewPlugins` | `boolean` | `true` | 是否启用零轮询 `fs.watch` 自动感知新安装插件 |
 | `ignorePlugins` | `string[]` | `[]` | 跳过不纳入巡检的插件目录名或 `name` |
 | `extraRepos` | `object` | `{}` | 为没有写 `repository` 的插件手动指定 GitHub 仓库（`owner/repo`）以开启版本更新检测 |
 

@@ -7,10 +7,17 @@ const { extractGithubRepo } = require('./updates.cjs');
 
 const HOME = os.homedir();
 const LOCAL_APP = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
-const PLUGINS_DIR = path.join(HOME, '.gemini', 'config', 'plugins');
+const PLUGINS_DIR = process.env.AG_GUARDIAN_PLUGINS_DIR || path.join(HOME, '.gemini', 'config', 'plugins');
 
 function readJson(fp) {
   try { return JSON.parse(fs.readFileSync(fp, 'utf8')); } catch { return null; }
+}
+
+function writeJsonAtomic(fp, obj) {
+  fs.mkdirSync(path.dirname(fp), { recursive: true });
+  const tmp = `${fp}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', 'utf8');
+  fs.renameSync(tmp, fp);
 }
 
 function isPidAlive(pid) {
@@ -21,6 +28,35 @@ function isPidAlive(pid) {
 
 function isDirInstalled(dirName) {
   try { return fs.statSync(path.join(PLUGINS_DIR, dirName)).isDirectory(); } catch { return false; }
+}
+
+function listPluginDirNames(ignoreSet = new Set()) {
+  let entries = [];
+  try { entries = fs.readdirSync(PLUGINS_DIR, { withFileTypes: true }); } catch { return []; }
+  const names = [];
+  for (const ent of entries) {
+    if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+    if (ignoreSet.has(ent.name)) continue;
+    names.push(ent.name);
+  }
+  return names.sort();
+}
+
+function detectNewPluginDirs(knownFile, currentDirs) {
+  const cur = Array.from(new Set(currentDirs)).sort();
+  const prev = readJson(knownFile);
+  if (!prev || !Array.isArray(prev.dirs)) {
+    try { writeJsonAtomic(knownFile, { dirs: cur, updatedAt: new Date().toISOString() }); } catch {}
+    return [];
+  }
+  const knownSet = new Set(prev.dirs);
+  return cur.filter((d) => !knownSet.has(d));
+}
+
+function saveKnownPluginDirs(knownFile, currentDirs) {
+  const cur = Array.from(new Set(currentDirs)).sort();
+  try { writeJsonAtomic(knownFile, { dirs: cur, updatedAt: new Date().toISOString() }); } catch {}
+  return cur;
 }
 
 function checkObsidianPrism(appRunning, opts = {}) {
@@ -92,13 +128,9 @@ function checkTavernInAgy() {
 }
 
 function discoverOtherPlugins(excludeIds = new Set()) {
-  let entries = [];
-  try { entries = fs.readdirSync(PLUGINS_DIR, { withFileTypes: true }); } catch { return []; }
+  const dirNames = listPluginDirNames(excludeIds);
   const found = [];
-  for (const ent of entries) {
-    if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
-    const dirName = ent.name;
-    if (excludeIds.has(dirName)) continue;
+  for (const dirName of dirNames) {
     const manifestPath = path.join(PLUGINS_DIR, dirName, 'plugin.json');
     const manifest = readJson(manifestPath);
     const id = (manifest && typeof manifest.name === 'string' && manifest.name.trim()) || dirName;
@@ -117,6 +149,9 @@ module.exports = {
   readJson,
   isPidAlive,
   isDirInstalled,
+  listPluginDirNames,
+  detectNewPluginDirs,
+  saveKnownPluginDirs,
   checkObsidianPrism,
   checkContextViewer,
   checkNekoDrift,

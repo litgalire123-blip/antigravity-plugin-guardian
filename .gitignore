@@ -18,4 +18,5 @@ npm-debug.log*
 last-report.json
 release-cache.json
 orb-state.json
+known-plugins.json
 guardian-config.json

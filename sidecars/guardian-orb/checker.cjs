@@ -9,6 +9,9 @@ const {
   PLUGINS_DIR,
   readJson,
   isDirInstalled,
+  listPluginDirNames,
+  detectNewPluginDirs,
+  saveKnownPluginDirs,
   checkObsidianPrism,
   checkContextViewer,
   checkNekoDrift,
@@ -24,6 +27,7 @@ const REPORT_FILE = path.join(DATA_DIR, 'last-report.json');
 const LOG_FILE = path.join(DATA_DIR, 'check.log');
 const CACHE_FILE = path.join(DATA_DIR, 'release-cache.json');
 const CONFIG_FILE = path.join(DATA_DIR, 'guardian-config.json');
+const KNOWN_PLUGINS_FILE = path.join(DATA_DIR, 'known-plugins.json');
 const HUD_BEGIN = Buffer.from('// ===== GEMINI_NEKO_HUD_BEGIN =====', 'utf8');
 
 const BUILTIN_REPOS = {
@@ -39,9 +43,47 @@ function loadUserConfig() {
   return {
     checkDrift: raw.checkDrift !== false,
     discoverOthers: raw.discoverOthers !== false,
+    watchNewPlugins: raw.watchNewPlugins !== false,
     ignorePlugins: Array.isArray(raw.ignorePlugins) ? raw.ignorePlugins.map(String) : [],
     extraRepos: raw.extraRepos && typeof raw.extraRepos === 'object' ? raw.extraRepos : {}
   };
+}
+
+function getIgnoredSet(userCfg = loadUserConfig()) {
+  return new Set(['plugin-guardian-orb', ...userCfg.ignorePlugins]);
+}
+
+function getPluginSnapshot() {
+  const userCfg = loadUserConfig();
+  const ignored = getIgnoredSet(userCfg);
+  return {
+    pluginsDir: PLUGINS_DIR,
+    watchEnabled: userCfg.watchNewPlugins,
+    dirs: listPluginDirNames(ignored)
+  };
+}
+
+function syncRemovedPluginDirs(currentDirs) {
+  const prev = readJson(KNOWN_PLUGINS_FILE);
+  if (!prev || !Array.isArray(prev.dirs)) return;
+  const curSet = new Set(currentDirs);
+  const pruned = prev.dirs.filter((d) => curSet.has(d));
+  if (pruned.length !== prev.dirs.length) saveKnownPluginDirs(KNOWN_PLUGINS_FILE, pruned);
+}
+
+function acknowledgeNewPlugins(latestReport = null) {
+  const snap = getPluginSnapshot();
+  saveKnownPluginDirs(KNOWN_PLUGINS_FILE, snap.dirs);
+  const rep = latestReport || readJson(REPORT_FILE);
+  if (!rep) return null;
+  const updated = {
+    ...rep,
+    hasNewPlugins: false,
+    newPlugins: [],
+    items: Array.isArray(rep.items) ? rep.items.map((it) => ({ ...it, isNew: false })) : []
+  };
+  try { fs.writeFileSync(REPORT_FILE, JSON.stringify(updated, null, 2) + '\n', 'utf8'); } catch {}
+  return updated;
 }
 
 function checkNekoAsar() {
@@ -118,8 +160,12 @@ async function runGuardianCheck(opts = {}) {
   const forceUpdates = Boolean(opts.forceUpdates);
   const appRunning = opts.appRunning !== false;
   const userCfg = loadUserConfig();
-  const ignored = new Set(['plugin-guardian-orb', ...userCfg.ignorePlugins]);
+  const ignored = getIgnoredSet(userCfg);
   fs.mkdirSync(DATA_DIR, { recursive: true });
+
+  const currentDirs = listPluginDirNames(ignored);
+  syncRemovedPluginDirs(currentDirs);
+  const newDirSet = new Set(detectNewPluginDirs(KNOWN_PLUGINS_FILE, currentDirs));
 
   const nekoInstalled = !ignored.has('gemini-neko-cockpit') && isDirInstalled('gemini-neko-cockpit');
   const prism = ignored.has('obsidian-prism') ? { installed: false, ok: true, issues: [], drift: [] } : checkObsidianPrism(appRunning, userCfg);
@@ -165,21 +211,27 @@ async function runGuardianCheck(opts = {}) {
   const drifts = [...prism.drift, ...cv.drift, ...nekoDrift.drift];
   const updates = upd.updates || [];
   const items = [];
-  if (cv.installed) items.push({ id: 'context-viewer', label: 'AGY-Context', version: cv.version, alive: cv.sidecarAlive, ok: cv.ok, update: upd.items['context-viewer'] || null });
-  if (prism.installed) items.push({ id: 'obsidian-prism', label: 'Obsidian Prism', version: prism.version, alive: prism.daemonAlive, ok: prism.ok, update: upd.items['obsidian-prism'] || null });
-  if (nekoInstalled) items.push({ id: 'gemini-neko-cockpit', label: '猫猫头', version: nekoVer, alive: nekoSc.ok && asar.ok, ok: nekoSc.ok && asar.ok, update: upd.items['gemini-neko-cockpit'] || null });
-  if (tavern.installed) items.push({ id: 'tavern-in-agy', label: 'TavernInAGY', version: tavern.version, alive: tavern.ok, ok: tavern.ok, update: upd.items['tavern-in-agy'] || null });
+  if (cv.installed) items.push({ id: 'context-viewer', dir: 'context-viewer', label: 'AGY-Context', version: cv.version, alive: cv.sidecarAlive, ok: cv.ok, isNew: newDirSet.has('context-viewer'), update: upd.items['context-viewer'] || null });
+  if (prism.installed) items.push({ id: 'obsidian-prism', dir: 'obsidian-prism', label: 'Obsidian Prism', version: prism.version, alive: prism.daemonAlive, ok: prism.ok, isNew: newDirSet.has('obsidian-prism'), update: upd.items['obsidian-prism'] || null });
+  if (nekoInstalled) items.push({ id: 'gemini-neko-cockpit', dir: 'gemini-neko-cockpit', label: '猫猫头', version: nekoVer, alive: nekoSc.ok && asar.ok, ok: nekoSc.ok && asar.ok, isNew: newDirSet.has('gemini-neko-cockpit'), update: upd.items['gemini-neko-cockpit'] || null });
+  if (tavern.installed) items.push({ id: 'tavern-in-agy', dir: 'tavern-in-agy', label: 'TavernInAGY', version: tavern.version, alive: tavern.ok, ok: tavern.ok, isNew: newDirSet.has('tavern-in-agy'), update: upd.items['tavern-in-agy'] || null });
   for (const p of others) {
-    items.push({ id: p.id, label: p.label, version: p.version, alive: p.ok, ok: p.ok, update: upd.items[p.id] || null });
+    items.push({ id: p.id, dir: p.dir, label: p.label, version: p.version, alive: p.ok, ok: p.ok, isNew: newDirSet.has(p.dir), update: upd.items[p.id] || null });
   }
+
+  const newPlugins = items
+    .filter((it) => it.isNew)
+    .map((it) => ({ id: it.id, dir: it.dir, label: it.label, version: it.version, ok: it.ok }));
 
   const report = {
     checkedAt: new Date().toISOString(),
     source: opts.source || 'orb',
     healthy: issues.length === 0 && drifts.length === 0,
     hasUpdates: updates.length > 0,
+    hasNewPlugins: newPlugins.length > 0,
     updatesCached: upd.cached,
     items,
+    newPlugins,
     issues,
     drifts,
     updates
@@ -187,9 +239,17 @@ async function runGuardianCheck(opts = {}) {
   try {
     fs.writeFileSync(REPORT_FILE, JSON.stringify(report, null, 2) + '\n', 'utf8');
     const uStr = updates.length ? updates.map((u) => `${u.id}:${u.latestTag}`).join(',') : 'none';
-    fs.appendFileSync(LOG_FILE, `[${report.checkedAt}] orb healthy=${report.healthy} count=${items.length} updCache=${upd.cached} updates=${uStr} drift=${drifts.length} issues=${issues.join('; ') || 'none'}\n`, 'utf8');
+    const nStr = newPlugins.length ? newPlugins.map((p) => p.dir).join(',') : 'none';
+    fs.appendFileSync(LOG_FILE, `[${report.checkedAt}] ${report.source} healthy=${report.healthy} count=${items.length} new=${nStr} updCache=${upd.cached} updates=${uStr} drift=${drifts.length} issues=${issues.join('; ') || 'none'}\n`, 'utf8');
   } catch {}
   return report;
 }
 
-module.exports = { DATA_DIR, REPORT_FILE, runGuardianCheck };
+module.exports = {
+  DATA_DIR,
+  REPORT_FILE,
+  runGuardianCheck,
+  getPluginSnapshot,
+  syncRemovedPluginDirs,
+  acknowledgeNewPlugins
+};

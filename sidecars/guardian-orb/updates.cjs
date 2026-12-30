@@ -57,33 +57,30 @@ async function checkAllUpdatesCached(targets, cacheFile, opts = {}) {
   let cache = null;
   try { cache = JSON.parse(fs.readFileSync(cacheFile, 'utf8')); } catch {}
 
-  const useCache = !force && cache && Number(cache.checkedAtMs) > 0 && (now - cache.checkedAtMs) < ttlMs && cache.byId;
-  const results = {};
-  if (useCache && targets.every((t) => cache.byId[t.id])) {
-    for (const t of targets) {
-      const prev = cache.byId[t.id] || { ok: false, error: 'cache_miss' };
-      const hasUpdate = Boolean(prev.ok && prev.latestTag && compareSemver(prev.latestTag, t.version) > 0);
-      results[t.id] = { ...prev, currentVersion: t.version, hasUpdate };
-    }
-    return {
-      cached: true,
-      checkedAt: new Date(cache.checkedAtMs).toISOString(),
-      items: results,
-      updates: Object.entries(results).filter(([, v]) => v.hasUpdate).map(([id, v]) => ({ id, ...v }))
-    };
+  const cacheValid = !force && cache && Number(cache.checkedAtMs) > 0 && (now - cache.checkedAtMs) < ttlMs && cache.byId;
+  const byId = cacheValid ? { ...cache.byId } : {};
+  const toFetch = cacheValid ? targets.filter((t) => !byId[t.id]) : targets;
+
+  // Incremental fetch: reuse fresh cache for existing plugins and only query newly discovered ones
+  if (toFetch.length > 0) {
+    const fetched = await Promise.all(toFetch.map(async (t) => [t.id, await fetchLatestTag(t.repo)]));
+    for (const [id, r] of fetched) byId[id] = r;
+    const checkedAtMs = cacheValid ? cache.checkedAtMs : now;
+    try { fs.writeFileSync(cacheFile, JSON.stringify({ checkedAtMs, byId }, null, 2) + '\n', 'utf8'); } catch {}
   }
 
-  const fetched = await Promise.all(targets.map(async (t) => [t.id, t.version, await fetchLatestTag(t.repo)]));
-  const byId = {};
-  for (const [id, ver, r] of fetched) {
-    const hasUpdate = Boolean(r.ok && r.latestTag && compareSemver(r.latestTag, ver) > 0);
-    byId[id] = r;
-    results[id] = { ...r, currentVersion: ver, hasUpdate };
+  const results = {};
+  for (const t of targets) {
+    const entry = byId[t.id] || { ok: false, error: 'cache_miss' };
+    const hasUpdate = Boolean(entry.ok && entry.latestTag && compareSemver(entry.latestTag, t.version) > 0);
+    results[t.id] = { ...entry, currentVersion: t.version, hasUpdate };
   }
-  try { fs.writeFileSync(cacheFile, JSON.stringify({ checkedAtMs: now, byId }, null, 2) + '\n', 'utf8'); } catch {}
+
+  const allCached = cacheValid && toFetch.length === 0;
+  const ts = allCached ? cache.checkedAtMs : now;
   return {
-    cached: false,
-    checkedAt: new Date(now).toISOString(),
+    cached: allCached,
+    checkedAt: new Date(ts).toISOString(),
     items: results,
     updates: Object.entries(results).filter(([, v]) => v.hasUpdate).map(([id, v]) => ({ id, ...v }))
   };
