@@ -1,0 +1,13 @@
+{
+  "name": "plugin-guardian-orb",
+  "displayName": "插件守护小球",
+  "version": "1.2.0",
+  "description": "极简白色悬浮小球插件：每次启动 Antigravity 自动静默巡检已安装插件的运行状态、防冲突配置与 GitHub 新版本；支持自由拖动并记住位置，点击即刻复检。",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Limix",
+    "url": "https://github.com/litgalire123-blip"
+  },
+  "homepage": "https://github.com/litgalire123-blip/antigravity-plugin-guardian",
+  "repository": "https://github.com/litgalire123-blip/antigravity-plugin-guardian"
+}

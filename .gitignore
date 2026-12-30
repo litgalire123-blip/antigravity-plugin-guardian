@@ -1,0 +1,21 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Node & Logs
+node_modules/
+npm-debug.log*
+*.log
+*.pid
+*.tmp
+
+# Local runtime state
+last-report.json
+release-cache.json
+orb-state.json
+guardian-config.json

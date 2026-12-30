@@ -1,0 +1,11 @@
+{
+  "command": "node",
+  "args": [
+    "--optimize-for-size",
+    "--max-old-space-size=32",
+    "daemon.cjs"
+  ],
+  "restart_policy": "always",
+  "display_name": "插件守护小球",
+  "description": "在聊天界面左下角渲染极简白色可拖动悬浮小球，启动自动巡检已安装插件状态与更新，并支持点击实时复检。"
+}
