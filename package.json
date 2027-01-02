@@ -1,6 +1,6 @@
 {
   "name": "antigravity-plugin-guardian",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "private": true,
   "description": "Minimal floating guardian orb plugin for Antigravity — zero-polling new plugin discovery, health checks, conflict protection, and GitHub release updates.",
   "license": "MIT",

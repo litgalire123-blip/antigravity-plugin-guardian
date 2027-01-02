@@ -29,6 +29,8 @@ const CACHE_FILE = path.join(DATA_DIR, 'release-cache.json');
 const CONFIG_FILE = path.join(DATA_DIR, 'guardian-config.json');
 const KNOWN_PLUGINS_FILE = path.join(DATA_DIR, 'known-plugins.json');
 const HUD_BEGIN = Buffer.from('// ===== GEMINI_NEKO_HUD_BEGIN =====', 'utf8');
+const HUB_MAIN_BEGIN = Buffer.from('AG_PLUGIN_HUB_MAIN_BEGIN', 'utf8');
+const HUB_PRELOAD_BEGIN = Buffer.from('AG_PLUGIN_HUB_PRELOAD_BEGIN', 'utf8');
 
 const BUILTIN_REPOS = {
   'gemini-neko-cockpit': 'yunjuanyunshu114-byte/antigravity-observer',
@@ -90,72 +92,148 @@ function acknowledgeNewPlugins(latestReport = null) {
 }
 
 function getNekoAsarCandidates(platform = process.platform, env = process.env, homeDir = HOME) {
+  const candidates = [];
+  if (env.ANTIGRAVITY_RESOURCES_DIR) {
+    candidates.push(path.join(env.ANTIGRAVITY_RESOURCES_DIR, 'app.asar'));
+  }
   if (platform === 'win32') {
     const localApp = env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local');
-    return [
+    candidates.push(
       path.join(localApp, 'Programs', 'antigravity', 'resources', 'app.asar'),
       path.join(localApp, 'Programs', 'Antigravity', 'resources', 'app.asar')
-    ];
-  }
-  if (platform === 'darwin') {
-    return [
+    );
+  } else if (platform === 'darwin') {
+    candidates.push(
       '/Applications/Antigravity.app/Contents/Resources/app.asar',
       path.join(homeDir, 'Applications', 'Antigravity.app', 'Contents', 'Resources', 'app.asar')
-    ];
+    );
+  } else {
+    candidates.push(
+      '/usr/share/antigravity/resources/app.asar',
+      '/opt/Antigravity/resources/app.asar',
+      '/opt/antigravity/resources/app.asar'
+    );
   }
-  return [
-    '/usr/share/antigravity/resources/app.asar',
-    '/opt/Antigravity/resources/app.asar',
-    '/opt/antigravity/resources/app.asar'
-  ];
+  return candidates;
 }
 
-function checkNekoAsar() {
-  const asarPath = getNekoAsarCandidates().find((p) => fs.existsSync(p));
-  if (!asarPath) return { ok: false, error: 'app.asar 未找到' };
+function readExactSync(fd, target, length, position) {
+  let offset = 0;
+  while (offset < length) {
+    const n = fs.readSync(fd, target, offset, length - offset, position + offset);
+    if (n <= 0) {
+      throw new Error(`ASAR 读取提前结束 (期望 ${length} 字节，实际 ${offset} 字节)`);
+    }
+    offset += n;
+  }
+  return target;
+}
+
+function isHubNekoPluginActive(hubHome = process.env.AG_PLUGIN_HUB_HOME || path.join(HOME, '.ag-plugin-hub')) {
+  try {
+    const hubStatePath = path.join(hubHome, 'state.json');
+    const hubPreloadPath = path.join(hubHome, 'plugins', 'gemini-neko-cockpit', 'hud', 'preload_hud.js');
+    if (!fs.existsSync(hubStatePath) || !fs.existsSync(hubPreloadPath)) return false;
+    const hubState = JSON.parse(fs.readFileSync(hubStatePath, 'utf8'));
+    const st = hubState && hubState.runtimeStatuses && hubState.runtimeStatuses['gemini-neko-cockpit'];
+    return Boolean(st && st.status === 'active');
+  } catch {
+    return false;
+  }
+}
+
+function resolveAsarEntry(header, parts) {
+  let node = header;
+  let unpacked = false;
+  for (const part of parts) {
+    if (!node || !node.files || typeof node.files !== 'object') return { node: null, unpacked };
+    node = node.files[part];
+    if (!node) return { node: null, unpacked };
+    if (node.unpacked) unpacked = true;
+  }
+  return { node, unpacked };
+}
+
+function checkNekoAsar(opts = {}) {
+  const candidates = opts.asarPath ? [opts.asarPath] : getNekoAsarCandidates();
+  const asarPath = candidates.find((p) => fs.existsSync(p));
+  if (!asarPath) return { ok: false, error: 'app.asar 未找到', detail: 'app.asar 未找到' };
   let st;
-  try { st = fs.statSync(asarPath); } catch { return { ok: false, error: '无法读取 app.asar' }; }
-  const sig = `${asarPath}:${st.mtimeMs}:${st.size}`;
-  if (asarCache.sig === sig && asarCache.result) return asarCache.result;
+  try { st = fs.statSync(asarPath); } catch (err) {
+    const msg = `无法读取 app.asar: ${err.code || err.message}`;
+    return { ok: false, asarPath, error: msg, detail: msg };
+  }
+  const hubPluginActive = isHubNekoPluginActive(opts.hubHome);
+  const sig = `${asarPath}:${st.mtimeMs}:${st.size}:${hubPluginActive ? 1 : 0}`;
+  if (!opts.asarPath && !opts.hubHome && asarCache.sig === sig && asarCache.result) return asarCache.result;
+
   let fd;
   try {
     fd = fs.openSync(asarPath, 'r');
-    const pre = Buffer.alloc(16);
-    fs.readSync(fd, pre, 0, 16, 0);
+    if (st.size < 16) throw new Error('无效的 ASAR 文件头（小于 16 字节）');
+    const pre = readExactSync(fd, Buffer.allocUnsafe(16), 16, 0);
+    if (pre.readUInt32LE(0) !== 4) throw new Error('无效的 ASAR magic');
     const headerPayloadLen = pre.readUInt32LE(4);
     const strLen = pre.readUInt32LE(12);
-    const headerBuf = Buffer.alloc(strLen);
-    fs.readSync(fd, headerBuf, 0, strLen, 16);
+    if (headerPayloadLen < 8 || strLen > headerPayloadLen - 8 || 8 + headerPayloadLen > st.size) {
+      throw new Error('ASAR 文件头截断或长度异常');
+    }
+    const headerBuf = readExactSync(fd, Buffer.allocUnsafe(strLen), strLen, 16);
     const header = JSON.parse(headerBuf.toString('utf8'));
     const dataOffset = 8 + headerPayloadLen;
-    const hasMarker = (parts) => {
-      let node = header;
-      for (const p of parts) node = node && node.files && node.files[p];
-      if (!node || typeof node.size !== 'number' || node.unpacked) return false;
-      const chunkSz = 65536;
-      const overlap = HUD_BEGIN.length;
-      const buf = Buffer.allocUnsafe(chunkSz + overlap);
-      let remaining = node.size;
-      let pos = dataOffset + Number(node.offset);
-      let carry = 0;
-      while (remaining > 0) {
-        const toRead = Math.min(chunkSz, remaining);
-        const n = fs.readSync(fd, buf, carry, toRead, pos);
-        if (n <= 0) break;
-        const total = carry + n;
-        if (buf.subarray(0, total).includes(HUD_BEGIN)) return true;
-        carry = Math.min(overlap, total);
-        buf.copy(buf, 0, total - carry, total);
-        pos += n;
-        remaining -= n;
+    const payloadLimit = st.size - dataOffset;
+
+    const readEntry = (parts) => {
+      const label = parts.join('/');
+      const { node, unpacked } = resolveAsarEntry(header, parts);
+      if (!node) return { buf: null, issue: `${label} 缺失` };
+      if (node.link !== undefined) return { buf: null, issue: `${label} 为符号链接` };
+      if (unpacked) return { buf: null, issue: `${label} 位于 unpacked 目录` };
+      if (!Number.isSafeInteger(node.size) || node.size < 0) return { buf: null, issue: `${label} size 无效` };
+      const offsetStr = String(node.offset);
+      const offset = Number(node.offset);
+      if (!/^\d+$/.test(offsetStr) || !Number.isSafeInteger(offset) || offset + node.size > payloadLimit) {
+        return { buf: null, issue: `${label} offset 越界` };
       }
-      return false;
+      const buf = Buffer.allocUnsafe(node.size);
+      readExactSync(fd, buf, node.size, dataOffset + offset);
+      return { buf, issue: null };
     };
-    const res = { ok: hasMarker(['dist', 'main.js']) && hasMarker(['dist', 'preload.js']) };
-    asarCache = { sig, result: res };
+
+    const mainEntry = readEntry(['dist', 'main.js']);
+    const preloadEntry = readEntry(['dist', 'preload.js']);
+
+    const hudMainPatched = Boolean(mainEntry.buf && mainEntry.buf.includes(HUD_BEGIN));
+    const hudPreloadPatched = Boolean(preloadEntry.buf && preloadEntry.buf.includes(HUD_BEGIN));
+    const hubMainPatched = Boolean(mainEntry.buf && mainEntry.buf.includes(HUB_MAIN_BEGIN));
+    const hubPreloadPatched = Boolean(preloadEntry.buf && preloadEntry.buf.includes(HUB_PRELOAD_BEGIN));
+    const hubBootstrapPatched = hubMainPatched && hubPreloadPatched;
+    const ok = (hudMainPatched && hudPreloadPatched) || (hubBootstrapPatched && hubPluginActive);
+
+    const reasons = [];
+    if (!ok) {
+      if (mainEntry.issue) reasons.push(mainEntry.issue);
+      else if (!hudMainPatched) reasons.push('dist/main.js 未命中标记');
+      if (preloadEntry.issue) reasons.push(preloadEntry.issue);
+      else if (!hudPreloadPatched) reasons.push('dist/preload.js 未命中标记');
+    }
+
+    const res = {
+      ok,
+      asarPath,
+      hudMainPatched,
+      hudPreloadPatched,
+      hubBootstrapPatched,
+      hubPluginActive,
+      ...(reasons.length ? { detail: reasons.join(', ') } : {})
+    };
+    if (ok && !opts.asarPath && !opts.hubHome) {
+      asarCache = { sig, result: res };
+    }
     return res;
   } catch (err) {
-    return { ok: false, error: err.message };
+    const msg = `ASAR 解析失败: ${err.message}`;
+    return { ok: false, asarPath, error: msg, detail: msg };
   } finally {
     if (fd !== undefined) try { fs.closeSync(fd); } catch {}
   }
@@ -226,7 +304,10 @@ async function runGuardianCheck(opts = {}) {
 
   const issues = [];
   if (nekoInstalled) {
-    if (!asar.ok) issues.push('猫猫头 app.asar 补丁未注入');
+    if (!asar.ok) {
+      const reason = asar.detail || asar.error;
+      issues.push(reason ? `猫猫头 app.asar 补丁未注入 (${reason})` : '猫猫头 app.asar 补丁未注入');
+    }
     if (appRunning && !nekoSc.ok) issues.push(`猫猫头 Sidecar 未响应 (${nekoSc.reason})`);
   }
   issues.push(...prism.issues, ...cv.issues, ...tavern.issues);
@@ -274,6 +355,7 @@ module.exports = {
   REPORT_FILE,
   loadUserConfig,
   getNekoAsarCandidates,
+  checkNekoAsar,
   runGuardianCheck,
   getPluginSnapshot,
   syncRemovedPluginDirs,

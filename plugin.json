@@ -1,7 +1,7 @@
 {
   "name": "plugin-guardian-orb",
   "displayName": "插件守护小球",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "极简白色悬浮小球插件：零轮询自动发现新安装插件，静默巡检已安装插件的运行状态、防冲突配置与 GitHub 新版本；32MB 内存上限、空闲 0 CPU，支持拖动记忆位置与点击复检。",
   "logo": "assets/logo.svg",
   "author": {

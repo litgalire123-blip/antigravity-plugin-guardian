@@ -10,6 +10,41 @@ const cdp = require('../sidecars/guardian-orb/cdp.cjs');
 const daemon = require('../sidecars/guardian-orb/daemon.cjs');
 const updates = require('../sidecars/guardian-orb/updates.cjs');
 const orbScript = require('../sidecars/guardian-orb/orb-script.cjs');
+const checkerMod = require('../sidecars/guardian-orb/checker.cjs');
+
+function writeMockAsar(asarPath, entries) {
+  const header = { files: {} };
+  const bodyChunks = [];
+  let offset = 0;
+  for (const [relPath, content] of Object.entries(entries)) {
+    const parts = relPath.split('/');
+    let node = header;
+    for (let i = 0; i < parts.length - 1; i++) {
+      if (!node.files[parts[i]]) node.files[parts[i]] = { files: {} };
+      node = node.files[parts[i]];
+    }
+    const name = parts[parts.length - 1];
+    if (content && typeof content === 'object' && content.unpacked) {
+      node.files[name] = { size: content.size || 0, unpacked: true };
+      continue;
+    }
+    const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
+    node.files[name] = { size: buf.length, offset: String(offset) };
+    bodyChunks.push(buf);
+    offset += buf.length;
+  }
+  const jsonBuf = Buffer.from(JSON.stringify(header), 'utf8');
+  const alignedSize = Math.ceil(jsonBuf.length / 4) * 4;
+  const headerSize2 = 4 + alignedSize;
+  const headerSize = 4 + headerSize2;
+  const pre = Buffer.alloc(16 + alignedSize);
+  pre.writeUInt32LE(4, 0);
+  pre.writeUInt32LE(headerSize, 4);
+  pre.writeUInt32LE(headerSize2, 8);
+  pre.writeUInt32LE(jsonBuf.length, 12);
+  jsonBuf.copy(pre, 16);
+  fs.writeFileSync(asarPath, Buffer.concat([pre, ...bodyChunks]));
+}
 
 function mkTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -184,4 +219,71 @@ test('orb-script: builds injectable Shadow DOM script cleanly', () => {
   assert.equal(typeof src, 'string');
   assert.equal(src.includes('agy-guardian-orb-host'), true);
   assert.equal(src.includes(orbScript.BINDING_NAME), true);
+});
+
+test('checker: checkNekoAsar matches observer logic and reports exact failure details', () => {
+  const tmp = mkTempDir('ag-asar-');
+  try {
+    const marker = '// ===== GEMINI_NEKO_HUD_BEGIN =====';
+    const cands = checkerMod.getNekoAsarCandidates('win32', { ANTIGRAVITY_RESOURCES_DIR: 'C:\\custom\\resources' }, 'C:\\Users\\demo');
+    assert.equal(cands[0], path.join('C:\\custom\\resources', 'app.asar'));
+
+    // 1. Both patched (marker placed across 65536-byte boundary)
+    const okAsar = path.join(tmp, 'ok.asar');
+    writeMockAsar(okAsar, {
+      'dist/main.js': `${'a'.repeat(65520)}\n${marker}\nconsole.log(1);`,
+      'dist/preload.js': `${'b'.repeat(128)}\n${marker}\nconsole.log(2);`
+    });
+    const rOk = checkerMod.checkNekoAsar({ asarPath: okAsar });
+    assert.equal(rOk.ok, true);
+    assert.equal(rOk.hudMainPatched, true);
+    assert.equal(rOk.hudPreloadPatched, true);
+
+    // 2. Missing marker in dist/preload.js
+    const noPreload = path.join(tmp, 'no-preload.asar');
+    writeMockAsar(noPreload, {
+      'dist/main.js': `${marker}\n`,
+      'dist/preload.js': 'console.log("plain");'
+    });
+    const rNoPreload = checkerMod.checkNekoAsar({ asarPath: noPreload });
+    assert.equal(rNoPreload.ok, false);
+    assert.equal(rNoPreload.detail.includes('dist/preload.js'), true);
+
+    // 3. Unpacked dist/main.js
+    const unpackedAsar = path.join(tmp, 'unpacked.asar');
+    writeMockAsar(unpackedAsar, {
+      'dist/main.js': { unpacked: true, size: 10 },
+      'dist/preload.js': `${marker}\n`
+    });
+    const rUnpacked = checkerMod.checkNekoAsar({ asarPath: unpackedAsar });
+    assert.equal(rUnpacked.ok, false);
+    assert.equal(rUnpacked.detail.includes('unpacked'), true);
+
+    // 4. Truncated/corrupt ASAR
+    const badAsar = path.join(tmp, 'bad.asar');
+    fs.writeFileSync(badAsar, Buffer.from('not-an-asar'));
+    const rBad = checkerMod.checkNekoAsar({ asarPath: badAsar });
+    assert.equal(rBad.ok, false);
+    assert.equal(typeof rBad.error, 'string');
+    assert.equal(rBad.error.includes('ASAR'), true);
+
+    // 5. ag-plugin-hub runtime bootstrap mode
+    const hubAsar = path.join(tmp, 'hub.asar');
+    const hubHome = path.join(tmp, 'hub-home');
+    fs.mkdirSync(path.join(hubHome, 'plugins', 'gemini-neko-cockpit', 'hud'), { recursive: true });
+    fs.writeFileSync(path.join(hubHome, 'plugins', 'gemini-neko-cockpit', 'hud', 'preload_hud.js'), '// stub');
+    fs.writeFileSync(path.join(hubHome, 'state.json'), JSON.stringify({
+      runtimeStatuses: { 'gemini-neko-cockpit': { status: 'active' } }
+    }));
+    writeMockAsar(hubAsar, {
+      'dist/main.js': '// AG_PLUGIN_HUB_MAIN_BEGIN\n',
+      'dist/preload.js': '// AG_PLUGIN_HUB_PRELOAD_BEGIN\n'
+    });
+    const rHub = checkerMod.checkNekoAsar({ asarPath: hubAsar, hubHome });
+    assert.equal(rHub.ok, true);
+    assert.equal(rHub.hubBootstrapPatched, true);
+    assert.equal(rHub.hubPluginActive, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
